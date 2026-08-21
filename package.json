@@ -1,0 +1,22 @@
+{
+  "name": "llmrouter",
+  "version": "0.1.0",
+  "description": "Local model gateway: use OpenCode Zen (and future providers) models in Claude Code and Codex CLI",
+  "type": "module",
+  "main": "dist/index.js",
+  "bin": {
+    "llmrouter": "dist/index.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js start",
+    "dev": "tsc && node dist/index.js start"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}
