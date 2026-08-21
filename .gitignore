@@ -1,0 +1,27 @@
+node_modules/
+dist/
+coverage/
+
+# Environment and local secrets
+.env
+.env.*
+!.env.example
+
+# Runtime state
+*.pid
+*.seed
+*.log
+logs/
+
+# OS files
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Editor settings
+.vscode/
+.idea/
+
+# TypeScript / tooling caches
+*.tsbuildinfo
+.eslintcache
