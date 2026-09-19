@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { spawn, execSync } from "node:child_process";
 import { join } from "node:path";
 import { homedir } from "node:os";
@@ -13,7 +13,11 @@ const CONFIG_PATH = join(CODEX_DIR, "config.toml");
  */
 export function launchCodex(args: string[], port: number): void {
   const hasProvider = args.some((a) => a === "model_provider=" || a.startsWith("model_provider="));
-  const fullArgs = hasProvider ? args : ["-c", "model_provider=llmrouter", ...args];
+  let fullArgs = hasProvider ? args : ["-c", "model_provider=llmrouter", ...args];
+  // inject configured default model unless the user picked one
+  const hasModel = fullArgs.some((a) => a === "-m" || a === "--model" || a.startsWith("--model="));
+  const defaultModel = loadConfig().settings.defaultModel;
+  if (!hasModel && defaultModel) fullArgs = ["-m", defaultModel, ...fullArgs];
 
   // Prefer invoking the npm-installed codex.js directly with our own node:
   // avoids Windows .cmd shim issues and keeps argument quoting intact.
@@ -52,12 +56,20 @@ wire_api = "responses"
 `;
 
 export function setupCodex(): void {
+  const cfg = loadConfig();
   if (!existsSync(CONFIG_PATH)) {
-    console.error(`error: ${CONFIG_PATH} not found. Install/run Codex CLI once first.`);
-    process.exit(1);
+    // Codex CLI creates config.toml lazily; don't fail — create a minimal one.
+    mkdirSync(CODEX_DIR, { recursive: true });
+    writeFileSync(CONFIG_PATH, `# Created by llmrouter\n${PROVIDER_BLOCK(cfg.port)}`);
+    console.log(`Created ${CONFIG_PATH} with [model_providers.llmrouter].`);
+    console.log("");
+    console.log("Usage (per-session, your default provider is untouched):");
+    console.log("  codex -m <model-id> -c model_provider=llmrouter");
+    console.log("  e.g. codex -m gpt-5-nano -c model_provider=llmrouter   (responses-protocol)");
+    console.log("  e.g. codex -m glm-5.3-flash -c model_provider=llmrouter (chat-protocol)");
+    return;
   }
   let content = readFileSync(CONFIG_PATH, "utf8");
-  const cfg = loadConfig();
 
   if (/^\[model_providers\.llmrouter\]/m.test(content)) {
     // refresh base_url port and wire_api (older versions wrote "chat")
@@ -74,7 +86,9 @@ export function setupCodex(): void {
     console.log("");
     console.log("Usage:");
     console.log("  codex -m <model-id> -c model_provider=llmrouter");
-    console.log("  e.g. codex -m mimo-v2.5-free -c model_provider=llmrouter");
+    console.log("  e.g. codex -m gpt-5-nano -c model_provider=llmrouter   (responses-protocol)");
+    console.log("  e.g. codex -m glm-5.3-flash -c model_provider=llmrouter (chat-protocol)");
+    console.log("NOTE: Zen free models are blocked outside OpenCode; paid models need billing at opencode.ai.");
     return;
   }
 
@@ -83,5 +97,6 @@ export function setupCodex(): void {
   console.log("");
   console.log("Usage (per-session, your default provider is untouched):");
   console.log("  codex -m <model-id> -c model_provider=llmrouter");
-  console.log("  e.g. codex -m mimo-v2.5-free -c model_provider=llmrouter");
+  console.log("  e.g. codex -m gpt-5-nano -c model_provider=llmrouter   (responses-protocol)");
+  console.log("  e.g. codex -m glm-5.3-flash -c model_provider=llmrouter (chat-protocol)");
 }

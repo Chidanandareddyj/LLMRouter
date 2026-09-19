@@ -1,7 +1,9 @@
 import http from "node:http";
-import { setProviderKey, loadConfig } from "../config.js";
+import { setProviderKey, updateProvider, loadConfig } from "../config.js";
 import { log } from "../logger.js";
 import { listProviderModels, validateKey } from "../providers/opencode-zen.js";
+import { validateBedrock } from "../providers/aws-bedrock.js";
+import { validateNvidia, listNvidiaModels } from "../providers/nvidia-build.js";
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, { "Content-Type": "application/json" });
@@ -43,13 +45,31 @@ const PAGE = `<!DOCTYPE html>
 <div class="card">
   <h3>OpenCode Zen API Key</h3>
   <input type="password" id="key" placeholder="sk-..." autocomplete="off">
-  <br><button onclick="saveKey()">Save &amp; Validate</button>
+  <br><button onclick="saveKey('opencode-zen')">Save &amp; Validate</button>
   <div class="status" id="keystatus"></div>
 </div>
 
 <div class="card">
+  <h3>AWS Bedrock API Key (or IAM keys)</h3>
+  <input type="password" id="bkey" placeholder="Bedrock API key (ABSKQmVk...) — or leave empty if IAM keys set below" autocomplete="off" style="margin-bottom:.4rem">
+  <div style="display:flex; gap:.5rem;">
+    <input type="text" id="bakid" placeholder="Access key ID (optional)" style="flex:1">
+    <input type="password" id="bsecret" placeholder="Secret access key (optional)" style="flex:1">
+  </div>
+  <br><button onclick="saveBedrock()">Save &amp; Validate</button>
+  <div class="status" id="bstatus"></div>
+</div>
+
+<div class="card">
+  <h3>NVIDIA Build API Key</h3>
+  <input type="password" id="nkey" placeholder="nvapi-..." autocomplete="off">
+  <br><button onclick="saveNvidia()">Save &amp; Validate</button>
+  <div class="status" id="nstatus"></div>
+</div>
+
+<div class="card">
   <h3>Models <button style="margin:0 0 0 1rem; font-size:.75rem;" onclick="loadModels()">Refresh</button></h3>
-  <table id="models"><thead><tr><th>Model ID</th><th>Cost</th><th>Routable</th></tr></thead><tbody></tbody></table>
+  <table id="models"><thead><tr><th>Model ID</th><th>Provider</th><th>Cost</th><th>Routable</th></tr></thead><tbody></tbody></table>
 </div>
 
 <div class="card">
@@ -65,13 +85,41 @@ const PAGE = `<!DOCTYPE html>
 </div>
 
 <script>
-async function saveKey() {
+async function saveKey(provider) {
   const key = document.getElementById('key').value.trim();
   const el = document.getElementById('keystatus');
   if (!key) { el.className = 'status err'; el.textContent = 'enter a key first'; return; }
   el.className = 'status'; el.textContent = 'validating...';
   const r = await fetch('/admin/key', { method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({ provider:'opencode-zen', key }) });
+    body: JSON.stringify({ provider, key }) });
+  const j = await r.json();
+  el.className = 'status ' + (j.ok ? 'ok' : 'err');
+  el.textContent = j.detail;
+  if (j.ok) loadModels();
+}
+async function saveBedrock() {
+  const apiKey = document.getElementById('bkey').value.trim();
+  const accessKeyId = document.getElementById('bakid').value.trim();
+  const secretAccessKey = document.getElementById('bsecret').value.trim();
+  const el = document.getElementById('bstatus');
+  if (!apiKey && !(accessKeyId && secretAccessKey)) {
+    el.className = 'status err'; el.textContent = 'paste a Bedrock API key or both IAM keys'; return;
+  }
+  el.className = 'status'; el.textContent = 'validating...';
+  const r = await fetch('/admin/bedrock', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ apiKey, accessKeyId, secretAccessKey }) });
+  const j = await r.json();
+  el.className = 'status ' + (j.ok ? 'ok' : 'err');
+  el.textContent = j.detail;
+  if (j.ok) loadModels();
+}
+async function saveNvidia() {
+  const key = document.getElementById('nkey').value.trim();
+  const el = document.getElementById('nstatus');
+  if (!key) { el.className = 'status err'; el.textContent = 'enter a key first'; return; }
+  el.className = 'status'; el.textContent = 'validating...';
+  const r = await fetch('/admin/nvidia', { method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({ apiKey: key }) });
   const j = await r.json();
   el.className = 'status ' + (j.ok ? 'ok' : 'err');
   el.textContent = j.detail;
@@ -84,8 +132,10 @@ async function loadModels() {
   const tb = document.querySelector('#models tbody');
   tb.innerHTML = '';
   for (const m of j.models) {
-    tb.innerHTML += '<tr><td>' + m.id + '</td><td><span class="badge ' + (m.free?'free':'paid') + '">' +
-      (m.free?'FREE':'paid') + '</span></td><td>' + (m.supported?'yes':'<span class="no">no (non-chat API)</span>') + '</td></tr>';
+    const prov = m.id.startsWith('bedrock/') ? 'bedrock' : m.id.startsWith('nvidia/') ? 'nvidia' : 'zen';
+    tb.innerHTML += '<tr><td>' + m.id + '</td><td><span class="badge ' + (prov === 'zen' ? 'free' : 'paid') + '">' +
+      prov + '</span></td><td><span class="badge ' + (m.free?'free':'paid') + '">' +
+      (m.free?'FREE':'paid') + '</span></td><td>' + (m.supported?'yes':'<span class="no">no</span>') + '</td></tr>';
   }
 }
 async function loadLogs() {
@@ -141,18 +191,89 @@ export async function handleAdminRequest(
     return;
   }
 
-  if (path === "/admin/models" && req.method === "GET") {
-    const apiKey = loadConfig().providers["opencode-zen"]?.apiKey;
-    if (!apiKey) {
-      sendJson(res, 200, { models: [], configured: false });
+  if (path === "/admin/bedrock" && req.method === "POST") {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    let apiKey = "";
+    let accessKeyId = "";
+    let secretAccessKey = "";
+    try {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      apiKey = String(parsed.apiKey ?? "").trim();
+      accessKeyId = String(parsed.accessKeyId ?? "").trim();
+      secretAccessKey = String(parsed.secretAccessKey ?? "").trim();
+    } catch {
+      sendJson(res, 400, { ok: false, detail: "invalid JSON" });
       return;
     }
-    try {
-      const models = await listProviderModels(apiKey);
-      sendJson(res, 200, { models, configured: true });
-    } catch (e) {
-      sendJson(res, 502, { models: [], configured: true, error: (e as Error).message });
+    if (!apiKey && !(accessKeyId && secretAccessKey)) {
+      sendJson(res, 400, { ok: false, detail: "need a Bedrock API key or both IAM keys" });
+      return;
     }
+    // save first so validateBedrock can use the new credentials
+    updateProvider("aws-bedrock", {
+      ...(apiKey ? { apiKey } : {}),
+      ...(accessKeyId ? { accessKeyId, secretAccessKey } : {}),
+    });
+    const v = await validateBedrock();
+    if (!v.ok) log.warn(`bedrock validation failed: ${v.detail}`);
+    else log.info("AWS Bedrock configured");
+    sendJson(res, 200, v);
+    return;
+  }
+
+  if (path === "/admin/nvidia" && req.method === "POST") {
+    const chunks: Buffer[] = [];
+    for await (const c of req) chunks.push(c as Buffer);
+    let apiKey = "";
+    try {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      apiKey = String(parsed.apiKey ?? "").trim();
+    } catch {
+      sendJson(res, 400, { ok: false, detail: "invalid JSON" });
+      return;
+    }
+    if (!apiKey) {
+      sendJson(res, 400, { ok: false, detail: "missing key" });
+      return;
+    }
+    // save first so validateNvidia can use the new credentials
+    updateProvider("nvidia-build", { apiKey });
+    const v = await validateNvidia();
+    if (!v.ok) log.warn(`nvidia validation failed: ${v.detail}`);
+    else log.info("NVIDIA Build configured");
+    sendJson(res, 200, v);
+    return;
+  }
+
+  if (path === "/admin/models" && req.method === "GET") {
+    const cfg = loadConfig();
+    const apiKey = typeof cfg.providers["opencode-zen"]?.apiKey === "string"
+      ? (cfg.providers["opencode-zen"].apiKey as string)
+      : undefined;
+    const out: Array<Record<string, unknown>> = [];
+    let configured = false;
+    if (apiKey) {
+      try {
+        for (const m of await listProviderModels(apiKey)) out.push(m as unknown as Record<string, unknown>);
+        configured = true;
+      } catch (e) {
+        sendJson(res, 502, { models: [], configured: true, error: (e as Error).message });
+        return;
+      }
+    }
+    // merge NVIDIA catalog (best effort; never fails the whole listing)
+    if (typeof cfg.providers["nvidia-build"]?.apiKey === "string") {
+      configured = true;
+      try {
+        for (const m of await listNvidiaModels()) {
+          out.push({ id: m.id, free: false, supported: true });
+        }
+      } catch (e) {
+        log.warn(`nvidia admin model merge failed: ${(e as Error).message}`);
+      }
+    }
+    sendJson(res, 200, { models: out, configured });
     return;
   }
 

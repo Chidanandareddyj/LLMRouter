@@ -80,7 +80,7 @@ export function launchClaude(args) {
     const profile = {
         // default model for routed sessions when the user doesn't pass --model
         // (user settings.json may hold a Bedrock ARN that can't route upstream)
-        model: "mimo-v2.5-free",
+        model: cfg.settings.defaultModel ?? "mimo-v2.5-free",
         env: {
             // explicitly disable Bedrock: --settings merges over user settings.json,
             // so we must override the flag rather than remove it
